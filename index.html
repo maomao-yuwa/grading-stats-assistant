@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>批改统计小助手 · 新版工作台</title>
+  <link rel="stylesheet" href="assets/style.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- 顶部常驻极简栏：只占最小空间，隐私原句一字不改 -->
+    <header class="top-header">
+      <div class="top-bar">
+        <div class="brand-wrap">
+          <span class="brand-badge" aria-hidden="true">改</span>
+          <h1 class="app-title">批改统计小助手</h1>
+        </div>
+        <button id="subjectPickerBtn" class="subject-chip" type="button" aria-label="切换学科">
+          <span id="currentSubjectLabel">语文</span>
+          <span class="chevron" aria-hidden="true">▾</span>
+        </button>
+      </div>
+      <div class="privacy-banner" role="note">
+        识别和批改都在你的手机里完成，不接外部接口，也不会收集或上传学生信息。
+      </div>
+    </header>
+
+    <!-- 主内容区域 -->
+    <main id="mainContent" class="main-content" tabindex="-1"></main>
+
+    <!-- 底部 3 Tab 导航（单手拇指可达） -->
+    <nav class="bottom-nav" aria-label="主导航">
+      <button class="nav-btn active" data-tab="grade" type="button">
+        <span class="nav-icon" aria-hidden="true">✓</span>
+        <span class="nav-label">批改</span>
+      </button>
+      <button class="nav-btn" data-tab="gradebook" type="button">
+        <span class="nav-icon" aria-hidden="true">▤</span>
+        <span class="nav-label">成绩册</span>
+      </button>
+      <button class="nav-btn" data-tab="class" type="button">
+        <span class="nav-icon" aria-hidden="true">☺</span>
+        <span class="nav-label">班级</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- 通用底部抽屉 / 弹层 -->
+  <div id="modalRoot" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div id="modalSheet" class="modal-sheet"></div>
+  </div>
+
+  <!-- 课堂讲评全屏投屏层 -->
+  <div id="reviewOverlay" class="review-overlay hidden" role="dialog" aria-modal="true"></div>
+
+  <!-- 轻量 Toast 提示（彻底替代 window.alert） -->
+  <div id="toastRoot" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="assets/logic.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>
