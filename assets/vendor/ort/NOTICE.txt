@@ -1,0 +1,2 @@
+onnxruntime-web 1.21.1，Microsoft，MIT License。
+用于在浏览器中本地运行 ONNX 识别模型。不上传照片或文字。

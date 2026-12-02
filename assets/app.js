@@ -104,6 +104,9 @@
     showKeypadAcc: false,
     keyEditIdx: -1,
     keyPhotoUrl: "",
+    ocrBusy: false,
+    ocrStatus: "",
+    lastOcrRaw: "",
     resultSubTab: "overview", // overview | students | export
     studentSearch: "",
     studentFilter: "all",     // all | verified | draft | wrong | fail
@@ -529,10 +532,12 @@
 
         keyPhotoHtml +
 
+        (ui.ocrStatus && ui.gradeStep === 1 ? '<div class="notice notice-soft" style="margin-bottom:10px;">' + esc(ui.ocrStatus) + '</div>' : '') +
+
         '<textarea id="rawKeyTextarea" class="textarea" placeholder="直接粘贴整套答案，或键盘连打 / 语音直念\n例如：ABCD对错  或  1.A 2.B 3.C 4.D">' + esc(quiz.keyText) + '</textarea>' +
 
         '<div class="btn-row" style="margin-top:10px;">' +
-          '<label class="btn btn-secondary btn-grow">📷 拍答案<input id="keyPhotoInput" type="file" accept="image/*" capture="environment" class="hidden" /></label>' +
+          '<label class="btn btn-secondary btn-grow">📷 拍/选答案图<input id="keyPhotoInput" type="file" accept="image/*" class="hidden" /></label>' +
           '<button id="pasteKeyBtn" class="btn btn-soft btn-grow" type="button">📋 粘贴</button>' +
           (quiz.keyText.trim() ? '<button id="clearKeyBtn" class="btn btn-ghost" type="button">清空</button>' : '') +
         '</div>' +
@@ -540,7 +545,7 @@
         parsedBlock +
         inlineEditBar +
 
-        '<p class="hint-line">只批选择、判断，不认涂卡 · 核对原卷后才出正式分</p>' +
+        '<p class="hint-line">只批选择、判断，不认涂卡 · 拍图时只框答案区，整张大卷直接点选更快</p>' +
       '</section>' +
 
       '<button id="goStep2Btn" class="btn btn-primary btn-block" type="button"' + (parsed.preview.ok ? '' : ' disabled') + '>' +
@@ -571,7 +576,7 @@
       '</div>' +
       '<div style="margin-bottom:14px;">' +
         '<label class="section-label">从文件导入标准答案</label>' +
-        '<label class="btn btn-secondary btn-sm">选择 txt / csv 文件<input id="mKeyFile" type="file" accept=".txt,.csv" class="hidden" /></label>' +
+        '<label class="btn btn-secondary btn-sm">选择 txt / csv / xlsx 文件<input id="mKeyFile" type="file" accept=".txt,.csv,.xlsx" class="hidden" /></label>' +
       '</div>' +
       '<div>' +
         '<label class="section-label">每题知识点（选填，不自动猜测）</label>' +
@@ -649,13 +654,18 @@
       return (
         '<section class="card">' +
           '<div class="card-header">' +
-            '<h2 class="card-title">批量粘贴学生答案</h2>' +
-            '<button class="btn btn-ghost" data-input-mode="card" type="button">返回逐张批改</button>' +
+            '<h2 class="card-title">批量批改（多图 / 文本 / 表格）</h2>' +
+            '<button class="btn btn-ghost" data-input-mode="card" type="button">返回逐张核对</button>' +
           '</div>' +
-          '<textarea id="batchStudentText" class="textarea" style="min-height:160px;" placeholder="一行一位学生（不限人数），例如：\n张三 ABCD对错\n李四 ABCC对对"></textarea>' +
+          (ui.ocrStatus && ui.gradeStep === 2 ? '<div class="notice notice-soft" style="margin-bottom:10px;">' + esc(ui.ocrStatus) + '</div>' : '') +
+          '<div class="btn-row" style="margin-bottom:12px;">' +
+            '<label class="btn btn-primary btn-grow">📷 批量选多张试卷照片（不限张数）<input id="batchPhotoInput" type="file" accept="image/*" multiple class="hidden" /></label>' +
+          '</div>' +
+          '<p class="card-sub" style="margin-bottom:10px;">一次选 10 张、50 张都行：本机依次识完并绑定每张原图，自动切回逐张核对，点「核对无误，下一位」飞快过完。</p>' +
+          '<textarea id="batchStudentText" class="textarea" style="min-height:130px;" placeholder="或者粘贴/导入全班文本（不限人数）：\n张三 ABCD对错\n李四 ABCC对对"></textarea>' +
           '<div class="btn-row" style="margin-top:10px;">' +
-            '<label class="btn btn-secondary btn-sm">导入文件<input id="batchFileInput" type="file" accept=".txt,.csv" class="hidden" /></label>' +
-            '<button id="parseBatchBtn" class="btn btn-primary btn-grow" type="button">解析并加入待核对</button>' +
+            '<label class="btn btn-secondary btn-sm">导入 txt/csv/xlsx<input id="batchFileInput" type="file" accept=".txt,.csv,.xlsx" class="hidden" /></label>' +
+            '<button id="parseBatchBtn" class="btn btn-soft btn-grow" type="button">解析文本并加入待核对</button>' +
           '</div>' +
         '</section>'
       );
@@ -698,6 +708,7 @@
             '</div>' +
           '</div>' +
           '<div class="photo-preview-wrap ' + (ui.photoZoomed ? 'zoomed' : '') + '"><img src="' + photoUrl + '" alt="学生试卷原图" /></div>' +
+          (ui.lastOcrRaw ? '<div style="font-size:12px;color:var(--text-muted);word-break:break-all;">识别原文：' + esc(ui.lastOcrRaw.slice(0, 120)) + '</div>' : '') +
         '</section>'
       : '';
 
@@ -718,14 +729,15 @@
       '<div class="grader-split' + (photoUrl ? ' has-photo' : '') + '">' +
         photoCard +
         '<section class="card" style="margin-bottom:0;">' +
+          (ui.ocrStatus && ui.gradeStep === 2 ? '<div class="notice notice-soft" style="margin-bottom:10px;">' + esc(ui.ocrStatus) + '</div>' : '') +
           '<div class="card-header" style="margin-bottom:10px;">' +
             '<div>' +
               '<span style="font-size:15px;font-weight:700;">' + logic.formatNumber(previewScore) + ' / ' + logic.formatNumber(parsed.preview.total) + ' 分</span>' +
               '<span style="font-size:12.5px;color:var(--text-muted);margin-left:8px;">第' + questions[ui.activeQIdx].n + '题 · 正解 ' + esc(questions[ui.activeQIdx].value) + '</span>' +
             '</div>' +
             '<div style="display:flex;align-items:center;gap:2px;">' +
-              '<label class="btn btn-ghost" style="cursor:pointer;">📷 拍原卷<input id="studentPhotoInput" type="file" accept="image/*" capture="environment" class="hidden" /></label>' +
-              '<button class="btn btn-ghost" data-input-mode="batch" type="button">批量贴</button>' +
+              '<label class="btn btn-ghost" style="cursor:pointer;">📷 拍/选卷<input id="studentPhotoInput" type="file" accept="image/*" class="hidden" /></label>' +
+              '<button class="btn btn-ghost" data-input-mode="batch" type="button">批量批</button>' +
             '</div>' +
           '</div>' +
           '<div class="capsule-grid">' + capsules + '</div>' +
@@ -956,11 +968,36 @@
     if (keyPhotoInput) {
       keyPhotoInput.onchange = function () {
         var file = keyPhotoInput.files && keyPhotoInput.files[0];
+        keyPhotoInput.value = "";
         if (!file) return;
-        if (ui.keyPhotoUrl) URL.revokeObjectURL(ui.keyPhotoUrl);
-        ui.keyPhotoUrl = URL.createObjectURL(file);
-        showToast("参考答案原图已载入本机对照（不上传服务器）");
-        render();
+        openCropModal(file, "框出标准答案区", function (readyFile) {
+          if (ui.keyPhotoUrl) URL.revokeObjectURL(ui.keyPhotoUrl);
+          ui.keyPhotoUrl = URL.createObjectURL(readyFile);
+          if (!window.LocalOcr) {
+            showToast("原图已载入本机对照");
+            render();
+            return;
+          }
+          ui.ocrBusy = true;
+          ui.ocrStatus = "正在本机离线识别答案（不上传照片）…";
+          render();
+          window.LocalOcr.recognizeFile(readyFile, "answers", function (msg) {
+            ui.ocrStatus = msg;
+            render();
+          }).then(function (res) {
+            ui.ocrBusy = false;
+            ui.ocrStatus = "";
+            if (res.error) {
+              showToast(res.error);
+            } else if (res.text && res.text.trim()) {
+              quiz.keyText = res.text.trim();
+              ui.keyEditIdx = -1;
+              saveState();
+              showToast("识别完成（" + (res.engine === "ppocrv5" ? "PP-OCRv5" : "本地兜底") + "），请对照原图核对");
+            }
+            render();
+          });
+        });
       };
     }
     var clearKeyPhotoBtn = container.querySelector("#clearKeyPhotoBtn");
@@ -1166,12 +1203,82 @@
     if (photoInput && activeEntry) {
       photoInput.onchange = function () {
         var file = photoInput.files && photoInput.files[0];
+        photoInput.value = "";
         if (!file) return;
-        if (photoObjectUrls[activeEntry.id]) URL.revokeObjectURL(photoObjectUrls[activeEntry.id]);
-        photoObjectUrls[activeEntry.id] = URL.createObjectURL(file);
-        ui.photoZoomed = false;
-        showToast("原图已载入本机对照区（未上传任何服务器）");
-        render();
+        var targetEntry = activeEntry;
+        openCropModal(file, "框出学生答案区", function (readyFile) {
+          if (photoObjectUrls[targetEntry.id]) URL.revokeObjectURL(photoObjectUrls[targetEntry.id]);
+          photoObjectUrls[targetEntry.id] = URL.createObjectURL(readyFile);
+          ui.photoZoomed = false;
+          ui.lastOcrRaw = "";
+          if (!window.LocalOcr) {
+            showToast("原图已载入本机对照区（未上传任何服务器）");
+            render();
+            return;
+          }
+          ui.ocrBusy = true;
+          ui.ocrStatus = "正在本机离线识别学生试卷（不上传照片）…";
+          render();
+          window.LocalOcr.recognizeFile(readyFile, "answers", function (msg) {
+            ui.ocrStatus = msg;
+            render();
+          }).then(function (res) {
+            ui.ocrBusy = false;
+            ui.ocrStatus = "";
+            if (res.error) {
+              showToast(res.error);
+              render();
+              return;
+            }
+            var text = (res.text || "").trim();
+            ui.lastOcrRaw = text;
+            // 尝试按学生名单/答案解析（支持单人一页，也支持一张图里有多位学生）；读不出的题保留空白（绝不编造），状态保持草稿待核对
+            var filled = 0;
+            var asStu = logic.parseStudentDocument(text);
+            if (asStu.students && asStu.students.length >= 1) {
+              asStu.students.forEach(function (st, sIdx) {
+                var ent = sIdx === 0 ? targetEntry : null;
+                if (!ent) {
+                  ent = { id: uid("ent"), name: st.name || ("学生" + (quiz.entries.length + 1)), answers: questions.map(function () { return ""; }), verified: false };
+                  quiz.entries.push(ent);
+                  photoObjectUrls[ent.id] = photoObjectUrls[targetEntry.id];
+                } else if (st.name && !st.autoNamed && /^学生\d+$/.test(ent.name)) {
+                  ent.name = st.name;
+                }
+                questions.forEach(function (q, idx) {
+                  var tok = st.mode === "compact" ? st.list[idx] : (st.byNumber && st.byNumber[q.n]);
+                  if (tok && tok.kind !== "invalid" && tok.value) {
+                    ent.answers[idx] = tok.value;
+                    filled++;
+                  } else {
+                    ent.answers[idx] = "";
+                  }
+                });
+                ent.verified = false;
+              });
+              ensureRosterNames(asStu.students.filter(function (s) { return s.name && !s.autoNamed; }).map(function (s) { return s.name; }));
+            } else {
+              var asKey = logic.parseAnswerKey(text);
+              if (asKey.questions && asKey.questions.length) {
+                var byNum = {};
+                asKey.questions.forEach(function (kq) { byNum[kq.n] = kq.value; });
+                questions.forEach(function (q, idx) {
+                  var val = byNum[q.n] || (asKey.questions[idx] && asKey.questions[idx].value) || "";
+                  targetEntry.answers[idx] = val;
+                  if (val) filled++;
+                });
+              }
+            }
+            targetEntry.verified = false;
+            saveState();
+            showToast(asStu.students && asStu.students.length > 1
+              ? ("从这张图识出 " + asStu.students.length + " 位学生（草稿），请逐位对照原图核对")
+              : (filled
+                ? ("已识别 " + filled + "/" + questions.length + " 题（草稿），请对照原图核对后确认")
+                : "未能直接拆出选项，请对照原图手动点选"));
+            render();
+          });
+        });
       };
     }
     var zoomBtn = container.querySelector("#toggleZoomBtn");
@@ -1227,6 +1334,105 @@
         saveState();
         showToast("✓ " + activeEntry.name + " 已核对计入正式分");
         moveToNextStudent(quiz, questions);
+      };
+    }
+
+    // 批量多图识别（不限张数，依次本机 OCR 并绑定每张原图，默认草稿待核对）
+    var batchPhotoInput = container.querySelector("#batchPhotoInput");
+    if (batchPhotoInput) {
+      batchPhotoInput.onchange = async function () {
+        var files = Array.from(batchPhotoInput.files || []);
+        if (!files.length || !window.LocalOcr) return;
+        ui.ocrBusy = true;
+        var firstAddedId = null;
+        var okCount = 0;
+
+        for (var i = 0; i < files.length; i++) {
+          var file = files[i];
+          ui.ocrStatus = "正在本机批量识别第 " + (i + 1) + " / " + files.length + " 张试卷（不上传照片）…";
+          render();
+          var res = await window.LocalOcr.recognizeFile(file, "answers", function (msg) {
+            ui.ocrStatus = "第 " + (i + 1) + "/" + files.length + " 张：" + msg;
+            render();
+          });
+
+          // 解析单人卷或多人汇总表（支持一张图里多位学生）
+          var text = (res && !res.error && res.text) ? res.text.trim() : "";
+          var blobUrl = URL.createObjectURL(file);
+          var asStu = text ? logic.parseStudentDocument(text) : null;
+
+          if (asStu && asStu.students && asStu.students.length >= 1) {
+            asStu.students.forEach(function (st) {
+              var ansArr = questions.map(function (q, idx) {
+                var tok = st.mode === "compact" ? st.list[idx] : (st.byNumber && st.byNumber[q.n]);
+                return (tok && tok.kind !== "invalid" && tok.value) ? tok.value : "";
+              });
+              var parsedName = (st.name && !st.autoNamed) ? st.name : "";
+              if (!parsedName) {
+                var usedNames = {};
+                quiz.entries.forEach(function (e) { if (entryHasContent(e)) usedNames[e.name] = true; });
+                var nextR = state.roster.find(function (r) { return !usedNames[r.name]; });
+                parsedName = nextR ? nextR.name : ("学生" + (quiz.entries.filter(entryHasContent).length + 1));
+              }
+              var blankSlot = quiz.entries.find(function (e) { return !entryHasContent(e); });
+              var entry;
+              if (blankSlot) {
+                blankSlot.name = parsedName;
+                blankSlot.answers = ansArr;
+                blankSlot.verified = false;
+                entry = blankSlot;
+              } else {
+                entry = { id: uid("ent"), name: parsedName, answers: ansArr, verified: false };
+                quiz.entries.push(entry);
+              }
+              photoObjectUrls[entry.id] = blobUrl;
+              if (!firstAddedId) firstAddedId = entry.id;
+              if (ansArr.some(Boolean)) okCount++;
+            });
+            ensureRosterNames(asStu.students.filter(function (s) { return s.name && !s.autoNamed; }).map(function (s) { return s.name; }));
+          } else {
+            var ansArr = questions.map(function () { return ""; });
+            if (text) {
+              var asKey = logic.parseAnswerKey(text);
+              if (asKey.questions && asKey.questions.length) {
+                var byNum = {};
+                asKey.questions.forEach(function (kq) { byNum[kq.n] = kq.value; });
+                questions.forEach(function (q, idx) {
+                  ansArr[idx] = byNum[q.n] || (asKey.questions[idx] && asKey.questions[idx].value) || "";
+                });
+              }
+            }
+            var usedNames2 = {};
+            quiz.entries.forEach(function (e) { if (entryHasContent(e)) usedNames2[e.name] = true; });
+            var nextR2 = state.roster.find(function (r) { return !usedNames2[r.name]; });
+            var fallbackName = nextR2 ? nextR2.name : ("学生" + (quiz.entries.filter(entryHasContent).length + 1));
+            var blankSlot2 = quiz.entries.find(function (e) { return !entryHasContent(e); });
+            var entry2;
+            if (blankSlot2) {
+              blankSlot2.name = fallbackName;
+              blankSlot2.answers = ansArr;
+              blankSlot2.verified = false;
+              entry2 = blankSlot2;
+            } else {
+              entry2 = { id: uid("ent"), name: fallbackName, answers: ansArr, verified: false };
+              quiz.entries.push(entry2);
+            }
+            photoObjectUrls[entry2.id] = blobUrl;
+            if (!firstAddedId) firstAddedId = entry2.id;
+            if (ansArr.some(Boolean)) okCount++;
+          }
+        }
+
+        ui.ocrBusy = false;
+        ui.ocrStatus = "";
+        if (firstAddedId) {
+          ui.activeEntryId = firstAddedId;
+          ui.activeQIdx = 0;
+          ui.gradeInputMode = "card";
+        }
+        saveState();
+        showToast("批量识别完 " + files.length + " 张（" + okCount + " 张已拆出答案），请逐张对照原图核对");
+        render();
       };
     }
 
@@ -1705,10 +1911,12 @@
               '<div><label class="section-label">及格线</label><input id="gbPassInp" class="input" type="number" value="' + esc(ui.gbDirectPass) + '" /></div>' +
             '</div>' +
           '</div>' +
+          (ui.ocrStatus && ui.activeTab === "gradebook" ? '<div class="notice notice-soft" style="margin-bottom:10px;">' + esc(ui.ocrStatus) + '</div>' : '') +
           '<label class="section-label">成绩名单（一行一位学生，如：张三 96）</label>' +
           '<textarea id="gbScoreText" class="textarea" placeholder="张三 96\n李四 88\n王五 75">' + esc(ui.gbDirectText) + '</textarea>' +
           '<div class="btn-row" style="margin-top:10px;">' +
-            '<label class="btn btn-secondary btn-sm">导入 txt/csv<input id="gbFileInput" type="file" accept=".txt,.csv" class="hidden" /></label>' +
+            '<label class="btn btn-soft btn-sm">📷 拍/选成绩单<input id="gbPhotoInput" type="file" accept="image/*" class="hidden" /></label>' +
+            '<label class="btn btn-secondary btn-sm">导入 txt/csv/xlsx<input id="gbFileInput" type="file" accept=".txt,.csv,.xlsx" class="hidden" /></label>' +
             '<button id="saveDirectExamBtn" class="btn btn-primary btn-grow" type="button">计算并保存到成绩册</button>' +
           '</div>' +
         '</section>'
@@ -1822,6 +2030,34 @@
     if (gbPass) gbPass.oninput = function () { ui.gbDirectPass = gbPass.value; };
     var gbText = container.querySelector("#gbScoreText");
     if (gbText) gbText.oninput = function () { ui.gbDirectText = gbText.value; };
+
+    var gbPhoto = container.querySelector("#gbPhotoInput");
+    if (gbPhoto) {
+      gbPhoto.onchange = function () {
+        var file = gbPhoto.files && gbPhoto.files[0];
+        gbPhoto.value = "";
+        if (!file || !window.LocalOcr) return;
+        openCropModal(file, "框出成绩名单区", function (readyFile) {
+          ui.ocrBusy = true;
+          ui.ocrStatus = "正在本机离线识别成绩单（不上传照片）…";
+          render();
+          window.LocalOcr.recognizeFile(readyFile, "scores", function (msg) {
+            ui.ocrStatus = msg;
+            render();
+          }).then(function (res) {
+            ui.ocrBusy = false;
+            ui.ocrStatus = "";
+            if (res.error) {
+              showToast(res.error);
+            } else if (res.text && res.text.trim()) {
+              ui.gbDirectText = (ui.gbDirectText ? ui.gbDirectText.trim() + "\n" : "") + res.text.trim();
+              showToast("成绩单已识别，请核对后再点保存");
+            }
+            render();
+          });
+        });
+      };
+    }
 
     var gbFile = container.querySelector("#gbFileInput");
     if (gbFile) {
@@ -2282,8 +2518,159 @@
     render();
   }
 
+  function openCropModal(file, title, onConfirm) {
+    var imgUrl = URL.createObjectURL(file);
+    var html =
+      '<div class="modal-header">' +
+        '<h3 class="modal-title">' + esc(title || "框出答案区再识别") + '</h3>' +
+        '<button class="btn btn-ghost" id="closeCropBtn" type="button">取消</button>' +
+      '</div>' +
+      '<p class="card-sub" style="margin-bottom:10px;">在图上<strong>按住拖动</strong>，只框住答案栏或成绩表（避开题干文字，识别准得多）。</p>' +
+      '<div id="cropStage" class="crop-stage">' +
+        '<img id="cropImg" src="' + imgUrl + '" alt="待裁剪原图" />' +
+        '<div id="cropBox" class="crop-box hidden"></div>' +
+      '</div>' +
+      '<div class="btn-row">' +
+        '<button id="cropWholeBtn" class="btn btn-secondary" type="button">直接整张识别</button>' +
+        '<button id="cropConfirmBtn" class="btn btn-primary btn-grow" type="button">识别框选区域</button>' +
+      '</div>';
+
+    openModal(html, function (sheet) {
+      var stage = sheet.querySelector("#cropStage");
+      var img = sheet.querySelector("#cropImg");
+      var box = sheet.querySelector("#cropBox");
+      var rect = null; // { x, y, w, h } relative to stage
+      var dragging = false;
+      var startPt = null;
+
+      function updateBoxDom() {
+        if (!rect || rect.w < 12 || rect.h < 12) {
+          box.classList.add("hidden");
+          return;
+        }
+        box.classList.remove("hidden");
+        box.style.left = rect.x + "px";
+        box.style.top = rect.y + "px";
+        box.style.width = rect.w + "px";
+        box.style.height = rect.h + "px";
+      }
+
+      function initDefaultBox() {
+        var sr = stage.getBoundingClientRect();
+        var ir = img.getBoundingClientRect();
+        if (!ir.width || !ir.height) return;
+        var ox = ir.left - sr.left;
+        var oy = ir.top - sr.top;
+        rect = {
+          x: ox + ir.width * 0.02,
+          y: oy + ir.height * 0.04,
+          w: ir.width * 0.96,
+          h: ir.height * 0.92
+        };
+        updateBoxDom();
+      }
+
+      img.onload = initDefaultBox;
+      if (img.complete) setTimeout(initDefaultBox, 30);
+
+      function stagePoint(e) {
+        var sr = stage.getBoundingClientRect();
+        var ir = img.getBoundingClientRect();
+        var minX = ir.left - sr.left;
+        var minY = ir.top - sr.top;
+        var maxX = minX + ir.width;
+        var maxY = minY + ir.height;
+        var cx = Math.max(minX, Math.min(maxX, e.clientX - sr.left));
+        var cy = Math.max(minY, Math.min(maxY, e.clientY - sr.top));
+        return { x: cx, y: cy };
+      }
+
+      stage.onpointerdown = function (e) {
+        e.preventDefault();
+        dragging = true;
+        startPt = stagePoint(e);
+        rect = { x: startPt.x, y: startPt.y, w: 0, h: 0 };
+        updateBoxDom();
+        if (stage.setPointerCapture) {
+          try { stage.setPointerCapture(e.pointerId); } catch (err) {}
+        }
+      };
+
+      stage.onpointermove = function (e) {
+        if (!dragging || !startPt) return;
+        var pt = stagePoint(e);
+        rect = {
+          x: Math.min(startPt.x, pt.x),
+          y: Math.min(startPt.y, pt.y),
+          w: Math.abs(pt.x - startPt.x),
+          h: Math.abs(pt.y - startPt.y)
+        };
+        updateBoxDom();
+      };
+
+      stage.onpointerup = function () {
+        dragging = false;
+      };
+
+      function cleanup() {
+        URL.revokeObjectURL(imgUrl);
+        closeModal();
+      }
+
+      sheet.querySelector("#closeCropBtn").onclick = cleanup;
+
+      sheet.querySelector("#cropWholeBtn").onclick = function () {
+        cleanup();
+        onConfirm(file);
+      };
+
+      sheet.querySelector("#cropConfirmBtn").onclick = function () {
+        var sr = stage.getBoundingClientRect();
+        var ir = img.getBoundingClientRect();
+        if (!rect || rect.w < 16 || rect.h < 16 || !img.naturalWidth || !ir.width) {
+          cleanup();
+          onConfirm(file);
+          return;
+        }
+        var scaleX = img.naturalWidth / ir.width;
+        var scaleY = img.naturalHeight / ir.height;
+        var sx = Math.max(0, Math.round((rect.x - (ir.left - sr.left)) * scaleX));
+        var sy = Math.max(0, Math.round((rect.y - (ir.top - sr.top)) * scaleY));
+        var sw = Math.min(img.naturalWidth - sx, Math.round(rect.w * scaleX));
+        var sh = Math.min(img.naturalHeight - sy, Math.round(rect.h * scaleY));
+        if (sw < 16 || sh < 16) {
+          cleanup();
+          onConfirm(file);
+          return;
+        }
+        var canvas = document.createElement("canvas");
+        canvas.width = sw;
+        canvas.height = sh;
+        var ctx = canvas.getContext("2d");
+        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+        canvas.toBlob(function (blob) {
+          cleanup();
+          if (blob) {
+            var cropped = new File([blob], "cropped.png", { type: "image/png" });
+            onConfirm(cropped);
+          } else {
+            onConfirm(file);
+          }
+        }, "image/png");
+      };
+    });
+  }
+
   function readTextFile(file, cb) {
     if (!file) return;
+    if (window.LocalOcr && window.LocalOcr.readSpreadsheetOrText) {
+      window.LocalOcr.readSpreadsheetOrText(file).then(function (txt) {
+        cb(String(txt || ""));
+      }).catch(function (err) {
+        showToast((err && err.message) ? err.message : "文件读取失败");
+      });
+      return;
+    }
     var reader = new FileReader();
     reader.onload = function () { cb(String(reader.result || "")); };
     reader.readAsText(file, "utf-8");

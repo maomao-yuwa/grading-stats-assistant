@@ -1,0 +1,5 @@
+页面里的离线识图用了这些现成组件，计算本身不依赖它们：
+
+- tesseract.js 5.1.1 与 tesseract.js-core 5.1.1，Apache-2.0
+- 语言数据来自 tesseract-ocr/tessdata_fast 的 chi_sim、eng，Apache-2.0
+- fflate 0.8.2，用来读取 Excel（.xlsx），MIT

@@ -1,0 +1,5 @@
+本目录的检测、识别和方向模型来自 PaddleOCR PP-OCRv5 移动端模型，
+经 RapidOCR（RapidAI）提供 ONNX 版本，遵循 Apache License 2.0。
+字典文件 ppocrv5_dict.txt 一并来自同一来源。
+
+模型只在浏览器本地推理，不会把照片或识别内容传到外部接口。
