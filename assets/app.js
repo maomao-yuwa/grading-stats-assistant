@@ -94,8 +94,7 @@
 
   var ui = {
     activeTab: "grade",       // grade | gradebook | class
-    gradeStep: 1,             // 1 | 2 | 3
-    gradeInputMode: "card",   // card | batch
+    gradeStep: state.roster.length ? 2 : 1, // 1录名单 | 2传答案 | 3批传试卷 | 4逐个批改 | 5出批改卷
     activeEntryId: null,
     activeQIdx: 0,
     photoZoomed: false,
@@ -107,7 +106,8 @@
     ocrBusy: false,
     ocrStatus: "",
     lastOcrRaw: "",
-    resultSubTab: "overview", // overview | students | export
+    allVerifiedDone: false,
+    resultSubTab: "papers",   // papers(带批改痕迹的试卷) | overview(高频错题与讲评) | export(家长话术与归档)
     studentSearch: "",
     studentFilter: "all",     // all | verified | draft | wrong | fail
     expandedStudentKey: null,
@@ -429,31 +429,53 @@
     }
   }
 
-  // ==================== TAB 1: 批改（3 步向导） ====================
+  function extractNamesFromOcrOrText(raw) {
+    var skipWords = { "姓名": 1, "名字": 1, "学号": 1, "序号": 1, "编号": 1, "班级": 1, "性别": 1, "男": 1, "女": 1, "学生": 1, "花名册": 1, "名单": 1, "备注": 1 };
+    var out = [];
+    String(raw || "").split(/[\r\n,，、;；\t]+/).forEach(function (part) {
+      var s = part.trim()
+        .replace(/^\d+[\.、．\)\s]*/, "")
+        .replace(/[\d\s]+$/g, "")
+        .trim();
+      if (!s || s.length > 12 || skipWords[s]) return;
+      if (/^[\u4e00-\u9fff·]{2,6}$/.test(s) || /^[A-Za-z][A-Za-z .·]{1,15}$/.test(s)) {
+        out.push(s);
+      }
+    });
+    return out;
+  }
+
+  // ==================== TAB 1: 批改（5 步真实教学流程） ====================
   function renderGradeTab(container) {
     var quiz = curSubjData().quiz;
     var parsed = getParsedKey(quiz);
     var keyReady = parsed.preview.ok;
+    var hasRoster = state.roster.length > 0;
+    var hasPapers = quiz.entries.some(entryHasContent);
     var verifiedCount = quiz.entries.filter(function (e) { return e.verified; }).length;
 
-    var html =
-      '<div class="stepper">' +
-      '<button class="step-pill ' + (ui.gradeStep === 1 ? "active" : (keyReady ? "done" : "")) + '" data-step="1" type="button">' +
-        '<span class="step-num">1</span><span>设答案</span>' +
-      '</button>' +
-      '<span class="step-sep">›</span>' +
-      '<button class="step-pill ' + (ui.gradeStep === 2 ? "active" : (verifiedCount > 0 ? "done" : "")) + '" data-step="2" type="button">' +
-        '<span class="step-num">2</span><span>批卷子</span>' +
-      '</button>' +
-      '<span class="step-sep">›</span>' +
-      '<button class="step-pill ' + (ui.gradeStep === 3 ? "active" : "") + '" data-step="3" type="button">' +
-        '<span class="step-num">3</span><span>看结果</span>' +
-      '</button>' +
-      '</div>';
+    var steps = [
+      { n: 1, label: "录名单", done: hasRoster },
+      { n: 2, label: "传答案", done: keyReady },
+      { n: 3, label: "批传卷", done: hasPapers },
+      { n: 4, label: "逐个批", done: verifiedCount > 0 },
+      { n: 5, label: "出批改卷", done: false }
+    ];
+
+    var html = '<div class="stepper">' + steps.map(function (st) {
+      var cls = "step-pill" + (ui.gradeStep === st.n ? " active" : (st.done ? " done" : ""));
+      return '<button class="' + cls + '" data-step="' + st.n + '" type="button">' +
+        '<span class="step-num">' + st.n + '</span><span>' + st.label + '</span>' +
+      '</button>';
+    }).join("") + '</div>';
 
     if (ui.gradeStep === 1) {
-      html += renderGradeStep1(quiz, parsed);
+      html += renderGradeStepRoster();
     } else if (ui.gradeStep === 2) {
+      html += renderGradeStep1(quiz, parsed);
+    } else if (ui.gradeStep === 3) {
+      html += renderGradeStepBatchUpload(quiz, parsed);
+    } else if (ui.gradeStep === 4) {
       html += renderGradeStep2(quiz, parsed);
     } else {
       html += renderGradeStep3(quiz, parsed);
@@ -461,6 +483,70 @@
 
     container.innerHTML = html;
     bindGradeEvents(container, quiz, parsed);
+  }
+
+  function renderGradeStepRoster() {
+    return (
+      '<section class="card">' +
+        '<div class="card-header">' +
+          '<div><h2 class="card-title">录入全班学生名单（' + state.roster.length + ' 人）</h2><p class="card-sub">一学期只录一次，不限人数；支持拍照识别花名册</p></div>' +
+          '<button id="loadDemoBtn" class="btn btn-ghost" type="button">载入示例</button>' +
+        '</div>' +
+        (ui.ocrStatus && ui.gradeStep === 2 ? '<div class="notice notice-soft" style="margin-bottom:10px;">' + esc(ui.ocrStatus) + '</div>' : '') +
+        '<div class="btn-row" style="margin-bottom:10px;">' +
+          '<label class="btn btn-primary btn-grow">📷 拍/选花名册照片<input id="rosterPhotoInput" type="file" accept="image/*" class="hidden" /></label>' +
+          '<label class="btn btn-secondary">导入 txt/csv/xlsx<input id="rosterFileInput" type="file" accept=".txt,.csv,.xlsx" class="hidden" /></label>' +
+        '</div>' +
+        '<textarea id="step1RosterTa" class="textarea" style="min-height:92px;" placeholder="也可以直接粘贴或输入姓名（一行一个，或逗号/空格隔开）：\n张三\n李四\n王五"></textarea>' +
+        '<div class="btn-row" style="margin-top:8px;">' +
+          '<button id="step1AddRosterBtn" class="btn btn-soft btn-grow" type="button">+ 加入名单</button>' +
+          (state.roster.length ? '<button id="step1ClearRosterBtn" class="btn btn-ghost" type="button">清空名单</button>' : '') +
+        '</div>' +
+        (state.roster.length
+          ? '<div style="margin-top:12px;">' +
+              '<div class="section-label">已录入 ' + state.roster.length + ' 人（批卷时自动按顺序匹配）：</div>' +
+              '<div class="tag-bar" style="max-height:130px;overflow-y:auto;">' +
+                state.roster.map(function (r) {
+                  return '<span class="tag-chip">' + esc(r.code) + ' ' + esc(r.name) + '</span>';
+                }).join("") +
+              '</div>' +
+            '</div>'
+          : '') +
+      '</section>' +
+      '<button id="goToAnswerStepBtn" class="btn btn-primary btn-block" type="button">' +
+        (state.roster.length ? '下一步：传标准答案（已录 ' + state.roster.length + ' 人）' : '跳过，先去传标准答案') +
+      '</button>'
+    );
+  }
+
+  function renderGradeStepBatchUpload(quiz, parsed) {
+    if (!parsed.preview.ok) {
+      return '<div class="card"><p>请先在第 2 步录入标准答案。</p><button class="btn btn-primary" data-step="2" type="button">去传标准答案</button></div>';
+    }
+    var loadedCount = quiz.entries.filter(entryHasContent).length;
+    return (
+      '<section class="card">' +
+        '<div class="card-header">' +
+          '<div><h2 class="card-title">批量上传学生试卷</h2><p class="card-sub">一次可选 10 张、50 张或任意多张，手机本地排队识别并绑定原图</p></div>' +
+        '</div>' +
+        (ui.ocrStatus && ui.gradeStep === 3 ? '<div class="notice notice-soft" style="margin-bottom:10px;">' + esc(ui.ocrStatus) + '</div>' : '') +
+        '<div class="btn-row" style="margin-bottom:12px;">' +
+          '<label class="btn btn-primary btn-block" style="min-height:52px;font-size:15.5px;">📷 批量选择多张学生试卷照片（不限张数）<input id="batchPhotoInput" type="file" accept="image/*" multiple class="hidden" /></label>' +
+        '</div>' +
+        '<p class="hint-line" style="margin-top:0;margin-bottom:12px;">传完后自动进入「逐个批改」，每张原卷都会绑在对应学生身上，供您核对并输出带红笔批改痕迹的试卷。</p>' +
+        '<div style="border-top:1px solid var(--border);padding-top:12px;">' +
+          '<label class="section-label">或者粘贴/导入文本与 Excel（选填）</label>' +
+          '<textarea id="batchStudentText" class="textarea" style="min-height:92px;" placeholder="一行一位学生，例如：\n张三 ABCD对错\n李四 ABCC对对"></textarea>' +
+          '<div class="btn-row" style="margin-top:8px;">' +
+            '<label class="btn btn-secondary btn-sm">导入 txt/csv/xlsx<input id="batchFileInput" type="file" accept=".txt,.csv,.xlsx" class="hidden" /></label>' +
+            '<button id="parseBatchBtn" class="btn btn-soft btn-grow" type="button">解析文本并进入逐个批改</button>' +
+          '</div>' +
+        '</div>' +
+      '</section>' +
+      '<button id="goToGradeStepBtn" class="btn btn-secondary btn-block" type="button">' +
+        (loadedCount ? '直接去逐个批改（已有 ' + loadedCount + ' 份）' : '不传图，直接手动单手点选批改') +
+      '</button>'
+    );
   }
 
   function renderGradeStep1(quiz, parsed) {
@@ -532,7 +618,7 @@
 
         keyPhotoHtml +
 
-        (ui.ocrStatus && ui.gradeStep === 1 ? '<div class="notice notice-soft" style="margin-bottom:10px;">' + esc(ui.ocrStatus) + '</div>' : '') +
+        (ui.ocrStatus && ui.gradeStep === 2 ? '<div class="notice notice-soft" style="margin-bottom:10px;">' + esc(ui.ocrStatus) + '</div>' : '') +
 
         '<textarea id="rawKeyTextarea" class="textarea" placeholder="直接粘贴整套答案，或键盘连打 / 语音直念\n例如：ABCD对错  或  1.A 2.B 3.C 4.D">' + esc(quiz.keyText) + '</textarea>' +
 
@@ -549,7 +635,7 @@
       '</section>' +
 
       '<button id="goStep2Btn" class="btn btn-primary btn-block" type="button"' + (parsed.preview.ok ? '' : ' disabled') + '>' +
-        (parsed.preview.ok ? '下一步，批卷子' : '输入标准答案后继续') +
+        (parsed.preview.ok ? '下一步：批量传学生试卷' : '输入标准答案后继续') +
       '</button>'
     );
   }
@@ -634,41 +720,18 @@
 
   function renderGradeStep2(quiz, parsed) {
     if (!parsed.preview.ok) {
-      return '<div class="card"><p>请先在第 1 步设置标准答案。</p><button class="btn btn-primary" data-step="1" type="button">返回第 1 步</button></div>';
+      return '<div class="card"><p>请先在第 2 步录入标准答案。</p><button class="btn btn-primary" data-step="2" type="button">返回传答案</button></div>';
     }
     var questions = parsed.key.questions;
     var verifiedCount = quiz.entries.filter(function (e) { return e.verified; }).length;
 
-    if (ui.gradeInputMode === "card") {
-      if (!quiz.entries.length && state.roster.length) {
-        quiz.entries.push({ id: uid("ent"), name: state.roster[0].name, answers: questions.map(function () { return ""; }), verified: false });
-      } else if (!quiz.entries.length) {
-        quiz.entries.push({ id: uid("ent"), name: "学生1", answers: questions.map(function () { return ""; }), verified: false });
-      }
-      if (!ui.activeEntryId || !quiz.entries.some(function (e) { return e.id === ui.activeEntryId; })) {
-        ui.activeEntryId = quiz.entries[0].id;
-      }
+    if (!quiz.entries.length && state.roster.length) {
+      quiz.entries.push({ id: uid("ent"), name: state.roster[0].name, answers: questions.map(function () { return ""; }), verified: false });
+    } else if (!quiz.entries.length) {
+      quiz.entries.push({ id: uid("ent"), name: "学生1", answers: questions.map(function () { return ""; }), verified: false });
     }
-
-    if (ui.gradeInputMode === "batch") {
-      return (
-        '<section class="card">' +
-          '<div class="card-header">' +
-            '<h2 class="card-title">批量批改（多图 / 文本 / 表格）</h2>' +
-            '<button class="btn btn-ghost" data-input-mode="card" type="button">返回逐张核对</button>' +
-          '</div>' +
-          (ui.ocrStatus && ui.gradeStep === 2 ? '<div class="notice notice-soft" style="margin-bottom:10px;">' + esc(ui.ocrStatus) + '</div>' : '') +
-          '<div class="btn-row" style="margin-bottom:12px;">' +
-            '<label class="btn btn-primary btn-grow">📷 批量选多张试卷照片（不限张数）<input id="batchPhotoInput" type="file" accept="image/*" multiple class="hidden" /></label>' +
-          '</div>' +
-          '<p class="card-sub" style="margin-bottom:10px;">一次选 10 张、50 张都行：本机依次识完并绑定每张原图，自动切回逐张核对，点「核对无误，下一位」飞快过完。</p>' +
-          '<textarea id="batchStudentText" class="textarea" style="min-height:130px;" placeholder="或者粘贴/导入全班文本（不限人数）：\n张三 ABCD对错\n李四 ABCC对对"></textarea>' +
-          '<div class="btn-row" style="margin-top:10px;">' +
-            '<label class="btn btn-secondary btn-sm">导入 txt/csv/xlsx<input id="batchFileInput" type="file" accept=".txt,.csv,.xlsx" class="hidden" /></label>' +
-            '<button id="parseBatchBtn" class="btn btn-soft btn-grow" type="button">解析文本并加入待核对</button>' +
-          '</div>' +
-        '</section>'
-      );
+    if (!ui.activeEntryId || !quiz.entries.some(function (e) { return e.id === ui.activeEntryId; })) {
+      ui.activeEntryId = quiz.entries[0].id;
     }
 
     var activeEntry = quiz.entries.find(function (e) { return e.id === ui.activeEntryId; }) || quiz.entries[0];
@@ -712,7 +775,18 @@
         '</section>'
       : '';
 
+    var doneBanner = ui.allVerifiedDone
+      ? '<div class="notice notice-success" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+          '<span>已核对完现有全部学生（' + verifiedCount + ' 人）！</span>' +
+          '<div style="display:flex;gap:6px;">' +
+            '<button id="addOneMoreStuBtn" class="btn btn-secondary btn-sm" type="button">+ 再加一位</button>' +
+            '<button id="goOutputPapersBtn" class="btn btn-primary btn-sm" type="button">去出带批改痕迹的试卷 ›</button>' +
+          '</div>' +
+        '</div>'
+      : '';
+
     return (
+      doneBanner +
       '<div class="student-bar">' +
         '<div style="display:flex;align-items:center;gap:6px;">' +
           '<button id="prevStudentBtn" class="btn btn-secondary btn-sm" style="padding:0 10px;" type="button">‹</button>' +
@@ -723,13 +797,13 @@
           '</button>' +
           '<button id="nextStudentBtn" class="btn btn-secondary btn-sm" style="padding:0 10px;" type="button">›</button>' +
         '</div>' +
-        '<button id="goStep3QuickBtn" class="btn btn-soft btn-sm" type="button">已核对 ' + verifiedCount + ' 人 ›</button>' +
+        '<button id="goStep3QuickBtn" class="btn btn-soft btn-sm" type="button">出批改卷 (' + verifiedCount + ') ›</button>' +
       '</div>' +
 
       '<div class="grader-split' + (photoUrl ? ' has-photo' : '') + '">' +
         photoCard +
         '<section class="card" style="margin-bottom:0;">' +
-          (ui.ocrStatus && ui.gradeStep === 2 ? '<div class="notice notice-soft" style="margin-bottom:10px;">' + esc(ui.ocrStatus) + '</div>' : '') +
+          (ui.ocrStatus && ui.gradeStep === 4 ? '<div class="notice notice-soft" style="margin-bottom:10px;">' + esc(ui.ocrStatus) + '</div>' : '') +
           '<div class="card-header" style="margin-bottom:10px;">' +
             '<div>' +
               '<span style="font-size:15px;font-weight:700;">' + logic.formatNumber(previewScore) + ' / ' + logic.formatNumber(parsed.preview.total) + ' 分</span>' +
@@ -737,7 +811,7 @@
             '</div>' +
             '<div style="display:flex;align-items:center;gap:2px;">' +
               '<label class="btn btn-ghost" style="cursor:pointer;">📷 拍/选卷<input id="studentPhotoInput" type="file" accept="image/*" class="hidden" /></label>' +
-              '<button class="btn btn-ghost" data-input-mode="batch" type="button">批量批</button>' +
+              '<button class="btn btn-ghost" data-step="3" type="button">批量传</button>' +
             '</div>' +
           '</div>' +
           '<div class="capsule-grid">' + capsules + '</div>' +
@@ -762,43 +836,136 @@
 
   function renderGradeStep3(quiz, parsed) {
     if (!parsed.preview.ok) {
-      return '<div class="card"><p>请先设置标准答案并批改学生试卷。</p><button class="btn btn-primary" data-step="1" type="button">去第 1 步</button></div>';
+      return '<div class="card"><p>请先录入标准答案并批改学生试卷。</p><button class="btn btn-primary" data-step="2" type="button">去传答案</button></div>';
     }
     var verifiedEval = computeQuizEvaluation(quiz, true);
     var allEval = computeQuizEvaluation(quiz, false);
-    var draftCount = quiz.entries.filter(function (e) { return !e.verified && entryHasContent(e); }).length;
+    var draftEntries = quiz.entries.filter(function (e) { return !e.verified && entryHasContent(e); });
+    var draftCount = draftEntries.length;
+    var blankDraftCount = draftEntries.filter(function (e) {
+      return (parsed.key.questions || []).some(function (_, idx) { return !e.answers || !e.answers[idx]; });
+    }).length;
     var passLine = parsed.preview.total * 0.6;
+
+    if (allEval.empty) {
+      return '<div class="card" style="text-align:center;padding:28px 16px;">' +
+        '<h3 class="card-title">还没有学生试卷数据</h3>' +
+        '<p class="card-sub" style="margin:6px 0 16px;">先去「批传卷」批量上传学生试卷，或去「逐个批」手动点选批改。</p>' +
+        '<div class="btn-row" style="justify-content:center;">' +
+          '<button class="btn btn-primary" data-step="3" type="button">批量传试卷</button>' +
+          '<button class="btn btn-secondary" data-step="4" type="button">手动点选批</button>' +
+        '</div>' +
+      '</div>';
+    }
+
+    // 直接展示全班初批/正式结果，不再逼老师机械点 45 次确认；只高亮提醒有漏认的卷子 + 提供「一键全部确认」
+    var activeEval = draftCount > 0 ? allEval : verifiedEval;
 
     var bannerHtml = draftCount > 0
       ? '<div class="notice notice-amber" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">' +
-          '<span>还有 <strong>' + draftCount + '</strong> 份处于「草稿（未核对）」，暂不计入下方正式统计。</span>' +
-          '<button id="goCheckDraftsBtn" class="btn btn-secondary btn-sm" type="button">去核对草稿</button>' +
+          '<span>当前含 <strong>' + draftCount + '</strong> 份初批草稿' + (blankDraftCount ? '（其中 <strong>' + blankDraftCount + '</strong> 份有漏认空题）' : '') + '，抽查核对原卷后可一键转正式分：</span>' +
+          '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+            '<button id="goCheckDraftsBtn" class="btn btn-secondary btn-sm" type="button">去抽查/改错</button>' +
+            '<button id="confirmAllDraftsBtn" class="btn btn-primary btn-sm" type="button">✓ 一键全部确认</button>' +
+          '</div>' +
         '</div>'
       : '';
 
-    if (verifiedEval.empty) {
-      return bannerHtml +
-        '<div class="card" style="text-align:center;padding:28px 16px;">' +
-          '<h3 class="card-title">还没有「已核对」的正式成绩</h3>' +
-          '<p class="card-sub" style="margin:6px 0 16px;">为保证准确，须在「批学生卷」里对照原件点「核对无误」后才会出正式统计。</p>' +
-          '<button class="btn btn-primary" data-step="2" type="button">去批改并核对</button>' +
-        '</div>';
-    }
-
-    var passCount = verifiedEval.students.filter(function (s) { return s.earned + 1e-9 >= passLine; }).length;
-    var passRate = Math.round((passCount / verifiedEval.classSize) * 100);
-    var avgRate = Math.round((verifiedEval.averageEarned / verifiedEval.totalPoints) * 100);
+    var avgRate = Math.round((activeEval.averageEarned / activeEval.totalPoints) * 100);
 
     var segHtml =
       '<div class="segmented">' +
-        '<button class="seg-btn ' + (ui.resultSubTab === "overview" ? "active" : "") + '" data-res-tab="overview" type="button">概览与错题</button>' +
-        '<button class="seg-btn ' + (ui.resultSubTab === "students" ? "active" : "") + '" data-res-tab="students" type="button">学生明细 (' + allEval.classSize + ')</button>' +
+        '<button class="seg-btn ' + (ui.resultSubTab === "papers" ? "active" : "") + '" data-res-tab="papers" type="button">带批改痕迹试卷 (' + activeEval.classSize + ')</button>' +
+        '<button class="seg-btn ' + (ui.resultSubTab === "overview" ? "active" : "") + '" data-res-tab="overview" type="button">错题与讲评</button>' +
         '<button class="seg-btn ' + (ui.resultSubTab === "export" ? "active" : "") + '" data-res-tab="export" type="button">归档与导出</button>' +
       '</div>';
 
     var bodyHtml = "";
 
-    if (ui.resultSubTab === "overview") {
+    if (ui.resultSubTab === "papers") {
+      var list = allEval.students.filter(function (st) {
+        if (ui.studentSearch && st.name.indexOf(ui.studentSearch.trim()) < 0) return false;
+        if (ui.studentFilter === "verified") return st.verified;
+        if (ui.studentFilter === "draft") return !st.verified;
+        if (ui.studentFilter === "wrong") return st.wrongs.length > 0;
+        if (ui.studentFilter === "fail") return st.earned + 1e-9 < passLine;
+        return true;
+      });
+
+      var rowsHtml = list.length
+        ? list.map(function (st) {
+            var isOpen = ui.expandedStudentKey === st.entryId;
+            var code = findRosterCode(st.name);
+            var hasPhoto = !!photoObjectUrls[st.entryId];
+            var wrongSummary = st.wrongs.length
+              ? '<span style="color:var(--danger);font-size:12.5px;">错 ' + st.wrongs.length + ' 题</span>'
+              : '<span style="color:var(--success);font-size:12.5px;">全对</span>';
+            var detailBody = isOpen
+              ? '<div class="student-row-body">' +
+                  (st.wrongs.length
+                    ? '<ul style="margin:0 0 12px;padding-left:18px;font-size:13.5px;line-height:1.7;">' +
+                        st.wrongs.map(function (w) {
+                          var kp = (quiz.knowledgePoints && quiz.knowledgePoints[w.n]) || "";
+                          return '<li>' + esc(formatWrongDetail(w)) + (kp ? ' <span class="badge badge-neutral">' + esc(kp) + '</span>' : '') + '</li>';
+                        }).join("") +
+                      '</ul>'
+                    : '<p class="card-sub" style="margin:0 0 12px;">本次客观题全部答对，继续保持！</p>') +
+                  '<div class="btn-row">' +
+                    (!st.verified ? '<button class="btn btn-primary btn-sm" data-jump-verify="' + st.entryId + '" type="button">去核对原件</button>' : '') +
+                    '<button class="btn btn-primary btn-sm" data-gen-student-png="' + st.entryId + '" type="button">🖍 输出带批改痕迹试卷 (PNG)</button>' +
+                    '<button class="btn btn-secondary btn-sm" data-copy-parent-msg="' + st.entryId + '" type="button">💬 复制家长话术</button>' +
+                  '</div>' +
+                '</div>'
+              : '';
+
+            return '<div class="student-row">' +
+              '<div class="student-row-head">' +
+                '<button style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;text-align:left;" data-toggle-stu-row="' + st.entryId + '" type="button">' +
+                  '<span class="rank-num">' + (st.verified ? st.rank : '-') + '</span>' +
+                  '<div style="min-width:0;">' +
+                    '<div style="font-weight:700;">' + (code ? '<span style="color:var(--text-muted);font-weight:500;margin-right:4px;">' + esc(code) + '</span>' : '') + esc(st.name) + (hasPhoto ? ' <span class="badge badge-neutral">含原卷</span>' : '') + '</div>' +
+                    '<div style="display:flex;gap:6px;align-items:center;margin-top:2px;">' +
+                      '<span class="badge ' + (st.verified ? 'badge-verified' : 'badge-draft') + '">' + (st.verified ? '已核对' : '草稿') + '</span>' +
+                      wrongSummary +
+                      '<span class="student-row-score" style="font-size:13px;">' + logic.formatNumber(st.earned) + '/' + logic.formatNumber(st.total) + '分</span>' +
+                    '</div>' +
+                  '</div>' +
+                '</button>' +
+                (st.verified
+                  ? '<button class="btn btn-soft btn-sm" data-gen-student-png="' + st.entryId + '" type="button">出批改卷</button>'
+                  : '<button class="btn btn-secondary btn-sm" data-jump-verify="' + st.entryId + '" type="button">去核对</button>') +
+              '</div>' +
+              detailBody +
+            '</div>';
+          }).join("")
+        : '<div class="notice notice-soft">当前筛选条件下没有匹配的学生。</div>';
+
+      bodyHtml =
+        '<div class="metric-strip">' +
+          '<div><div class="metric-val">' + activeEval.classSize + ' 人</div><div class="metric-lbl">' + (draftCount > 0 ? '初批人数' : '已核对') + '</div></div>' +
+          '<div><div class="metric-val">' + logic.formatNumber(activeEval.averageEarned) + '/' + logic.formatNumber(activeEval.totalPoints) + '</div><div class="metric-lbl">平均分</div></div>' +
+          '<div><div class="metric-val">' + avgRate + '%</div><div class="metric-lbl">正确率</div></div>' +
+        '</div>' +
+        '<section class="card">' +
+          '<div class="card-header">' +
+            '<div><h3 class="card-title">逐张输出带批改痕迹的试卷</h3><p class="card-sub">带红笔 ✓/×、得分印章，有原卷图的自动合成原卷</p></div>' +
+            '<button id="batchExportMarkedBtn" class="btn btn-primary btn-sm" type="button">逐张导出全部 (' + activeEval.classSize + ')</button>' +
+          '</div>' +
+          '<input id="studentSearchInput" class="input" value="' + esc(ui.studentSearch) + '" placeholder="搜学生姓名（不限人数）" style="margin-bottom:10px;" />' +
+          '<div class="tag-bar">' +
+            [
+              ["all", "全部 (" + allEval.classSize + ")"],
+              ["verified", "已核对 (" + verifiedEval.classSize + ")"],
+              ["draft", "待核对 (" + draftCount + ")"],
+              ["wrong", "有错题"],
+              ["fail", "未达60%"]
+            ].map(function (f) {
+              return '<button class="tag-chip ' + (ui.studentFilter === f[0] ? 'active' : '') + '" data-stu-filter="' + f[0] + '" type="button">' + f[1] + '</button>';
+            }).join("") +
+          '</div>' +
+          rowsHtml +
+        '</section>';
+    } else if (ui.resultSubTab === "overview") {
       var wrongCards = verifiedEval.common.length
         ? verifiedEval.common.map(function (c) {
             var rate = Math.round((c.wrongCount / c.classSize) * 100);
@@ -817,90 +984,12 @@
         : '<p class="card-sub" style="margin:0;">全部满分，没有错题。</p>';
 
       bodyHtml =
-        '<div class="metric-strip">' +
-          '<div><div class="metric-val">' + verifiedEval.classSize + ' 人</div><div class="metric-lbl">已核对</div></div>' +
-          '<div><div class="metric-val">' + logic.formatNumber(verifiedEval.averageEarned) + '/' + logic.formatNumber(verifiedEval.totalPoints) + '</div><div class="metric-lbl">平均分</div></div>' +
-          '<div><div class="metric-val">' + avgRate + '%</div><div class="metric-lbl">平均正确率</div></div>' +
-        '</div>' +
         '<section class="card">' +
           '<div class="card-header">' +
-            '<h3 class="card-title">高频错题</h3>' +
+            '<h3 class="card-title">高频错题排行</h3>' +
             '<button id="openReviewModeBtn" class="btn btn-soft btn-sm" type="button">课堂讲评大屏</button>' +
           '</div>' +
           wrongCards +
-        '</section>';
-    } else if (ui.resultSubTab === "students") {
-      var list = allEval.students.filter(function (st) {
-        if (ui.studentSearch && st.name.indexOf(ui.studentSearch.trim()) < 0) return false;
-        if (ui.studentFilter === "verified") return st.verified;
-        if (ui.studentFilter === "draft") return !st.verified;
-        if (ui.studentFilter === "wrong") return st.wrongs.length > 0;
-        if (ui.studentFilter === "fail") return st.earned + 1e-9 < passLine;
-        return true;
-      });
-
-      var rowsHtml = list.length
-        ? list.map(function (st) {
-            var isOpen = ui.expandedStudentKey === st.entryId;
-            var code = findRosterCode(st.name);
-            var wrongSummary = st.wrongs.length
-              ? '<span style="color:var(--danger);font-size:12.5px;">错 ' + st.wrongs.length + ' 题</span>'
-              : '<span style="color:var(--success);font-size:12.5px;">全对</span>';
-            var detailBody = isOpen
-              ? '<div class="student-row-body">' +
-                  (st.wrongs.length
-                    ? '<ul style="margin:0 0 12px;padding-left:18px;font-size:13.5px;line-height:1.7;">' +
-                        st.wrongs.map(function (w) {
-                          var kp = (quiz.knowledgePoints && quiz.knowledgePoints[w.n]) || "";
-                          return '<li>' + esc(formatWrongDetail(w)) + (kp ? ' <span class="badge badge-neutral">' + esc(kp) + '</span>' : '') + '</li>';
-                        }).join("") +
-                      '</ul>'
-                    : '<p class="card-sub" style="margin:0 0 12px;">本次客观题全部答对，继续保持！</p>') +
-                  '<div class="btn-row">' +
-                    (!st.verified ? '<button class="btn btn-primary btn-sm" data-jump-verify="' + st.entryId + '" type="button">去核对原件</button>' : '') +
-                    '<button class="btn btn-soft btn-sm" data-gen-student-png="' + st.entryId + '" type="button">🖼 生成个人错题图 (PNG)</button>' +
-                    '<button class="btn btn-secondary btn-sm" data-copy-parent-msg="' + st.entryId + '" type="button">💬 复制家长私发话术</button>' +
-                  '</div>' +
-                '</div>'
-              : '';
-
-            return '<div class="student-row">' +
-              '<button class="student-row-head" data-toggle-stu-row="' + st.entryId + '" type="button">' +
-                '<div class="student-row-left">' +
-                  '<span class="rank-num">' + (st.verified ? st.rank : '-') + '</span>' +
-                  '<div>' +
-                    '<div style="font-weight:700;">' + (code ? '<span style="color:var(--text-muted);font-weight:500;margin-right:4px;">' + esc(code) + '</span>' : '') + esc(st.name) + '</div>' +
-                    '<div style="display:flex;gap:6px;align-items:center;margin-top:2px;">' +
-                      '<span class="badge ' + (st.verified ? 'badge-verified' : 'badge-draft') + '">' + (st.verified ? '已核对' : '草稿') + '</span>' +
-                      wrongSummary +
-                    '</div>' +
-                  '</div>' +
-                '</div>' +
-                '<div style="display:flex;align-items:center;gap:8px;">' +
-                  '<span class="student-row-score">' + logic.formatNumber(st.earned) + ' / ' + logic.formatNumber(st.total) + '</span>' +
-                  '<span style="color:var(--text-muted);">' + (isOpen ? '▴' : '▾') + '</span>' +
-                '</div>' +
-              '</button>' +
-              detailBody +
-            '</div>';
-          }).join("")
-        : '<div class="notice notice-soft">当前筛选条件下没有匹配的学生。</div>';
-
-      bodyHtml =
-        '<section class="card">' +
-          '<input id="studentSearchInput" class="input" value="' + esc(ui.studentSearch) + '" placeholder="搜学生姓名（百人班级也能一秒找到）" style="margin-bottom:10px;" />' +
-          '<div class="tag-bar">' +
-            [
-              ["all", "全部 (" + allEval.classSize + ")"],
-              ["verified", "已核对 (" + verifiedEval.classSize + ")"],
-              ["draft", "待核对 (" + draftCount + ")"],
-              ["wrong", "有错题"],
-              ["fail", "未达60%"]
-            ].map(function (f) {
-              return '<button class="tag-chip ' + (ui.studentFilter === f[0] ? 'active' : '') + '" data-stu-filter="' + f[0] + '" type="button">' + f[1] + '</button>';
-            }).join("") +
-          '</div>' +
-          rowsHtml +
         '</section>';
     } else {
       bodyHtml =
@@ -926,14 +1015,93 @@
     container.querySelectorAll("[data-step]").forEach(function (btn) {
       btn.onclick = function () {
         var step = Number(btn.getAttribute("data-step"));
-        if (step > 1 && !parsed.preview.ok) {
-          showToast("请先在第 1 步录入标准答案");
+        if (step > 2 && !parsed.preview.ok) {
+          showToast("请先在第 2 步录入标准答案");
           return;
         }
+        ui.allVerifiedDone = false;
         ui.gradeStep = step;
         render();
       };
     });
+
+    // Step 1（录名单）事件
+    var rosterPhoto = container.querySelector("#rosterPhotoInput");
+    if (rosterPhoto) {
+      rosterPhoto.onchange = function () {
+        var file = rosterPhoto.files && rosterPhoto.files[0];
+        rosterPhoto.value = "";
+        if (!file || !window.LocalOcr) return;
+        openCropModal(file, "框出学生姓名列", function (readyFile) {
+          ui.ocrBusy = true;
+          ui.ocrStatus = "正在本机离线识别花名册（不上传照片）…";
+          render();
+          window.LocalOcr.recognizeFile(readyFile, "scores", function (msg) {
+            ui.ocrStatus = msg;
+            render();
+          }).then(function (res) {
+            ui.ocrBusy = false;
+            ui.ocrStatus = "";
+            if (res.error) {
+              showToast(res.error);
+            } else if (res.text && res.text.trim()) {
+              var names = extractNamesFromOcrOrText(res.text);
+              if (names.length) {
+                var added = ensureRosterNames(names);
+                saveState();
+                showToast("已识别并加入 " + added + " 位学生（共 " + state.roster.length + " 人），请核对");
+              } else {
+                var ta = container.querySelector("#step1RosterTa");
+                if (ta) ta.value = res.text.trim();
+                showToast("已识别原文，请微调后点「加入名单」");
+              }
+            }
+            render();
+          });
+        });
+      };
+    }
+    var rosterFile = container.querySelector("#rosterFileInput");
+    if (rosterFile) {
+      rosterFile.onchange = function () {
+        readTextFile(rosterFile.files[0], function (txt) {
+          var names = extractNamesFromOcrOrText(txt);
+          var added = ensureRosterNames(names);
+          saveState();
+          showToast("已从文件导入 " + added + " 位学生（共 " + state.roster.length + " 人）");
+          render();
+        });
+      };
+    }
+    var addRosterBtn = container.querySelector("#step1AddRosterBtn");
+    if (addRosterBtn) {
+      addRosterBtn.onclick = function () {
+        var ta = container.querySelector("#step1RosterTa");
+        var names = extractNamesFromOcrOrText(ta ? ta.value : "");
+        if (!names.length) { showToast("请先输入或粘贴学生姓名"); return; }
+        var added = ensureRosterNames(names);
+        saveState();
+        showToast("已加入 " + added + " 位学生（现共 " + state.roster.length + " 人）");
+        render();
+      };
+    }
+    var clearRosterBtn = container.querySelector("#step1ClearRosterBtn");
+    if (clearRosterBtn) {
+      clearRosterBtn.onclick = function () {
+        state.roster = [];
+        saveState();
+        showToast("已清空名单");
+        render();
+      };
+    }
+    var goToAnsBtn = container.querySelector("#goToAnswerStepBtn");
+    if (goToAnsBtn) {
+      goToAnsBtn.onclick = function () { ui.gradeStep = 2; render(); };
+    }
+    var goToGradeBtn = container.querySelector("#goToGradeStepBtn");
+    if (goToGradeBtn) {
+      goToGradeBtn.onclick = function () { ui.allVerifiedDone = false; ui.gradeStep = 4; render(); };
+    }
 
     // Step 1 事件
     var titleInput = container.querySelector("#quizTitleInput");
@@ -1162,14 +1330,26 @@
     });
 
     var goStep2 = container.querySelector("#goStep2Btn");
-    if (goStep2) goStep2.onclick = function () { ui.gradeStep = 2; render(); };
+    if (goStep2) goStep2.onclick = function () { ui.gradeStep = 3; render(); };
 
-    // Step 2 事件
-    container.querySelectorAll("[data-input-mode]").forEach(function (btn) {
-      btn.onclick = function () { ui.gradeInputMode = btn.getAttribute("data-input-mode"); render(); };
-    });
+    // Step 4（逐个批）事件
     var goStep3Quick = container.querySelector("#goStep3QuickBtn");
-    if (goStep3Quick) goStep3Quick.onclick = function () { ui.gradeStep = 3; render(); };
+    if (goStep3Quick) goStep3Quick.onclick = function () { ui.gradeStep = 5; ui.resultSubTab = "papers"; render(); };
+    var goOutputBtn = container.querySelector("#goOutputPapersBtn");
+    if (goOutputBtn) goOutputBtn.onclick = function () { ui.gradeStep = 5; ui.resultSubTab = "papers"; render(); };
+    var addOneMoreBtn = container.querySelector("#addOneMoreStuBtn");
+    if (addOneMoreBtn) {
+      addOneMoreBtn.onclick = function () {
+        var nextName = "学生" + (quiz.entries.length + 1);
+        var ent = { id: uid("ent"), name: nextName, answers: (parsed.key.questions || []).map(function () { return ""; }), verified: false };
+        quiz.entries.push(ent);
+        ui.activeEntryId = ent.id;
+        ui.activeQIdx = 0;
+        ui.allVerifiedDone = false;
+        saveState();
+        render();
+      };
+    }
 
     var activeEntry = quiz.entries.find(function (e) { return e.id === ui.activeEntryId; });
     var questions = parsed.key.questions || [];
@@ -1428,10 +1608,11 @@
         if (firstAddedId) {
           ui.activeEntryId = firstAddedId;
           ui.activeQIdx = 0;
-          ui.gradeInputMode = "card";
+          ui.allVerifiedDone = false;
+          ui.gradeStep = 4;
         }
         saveState();
-        showToast("批量识别完 " + files.length + " 张（" + okCount + " 张已拆出答案），请逐张对照原图核对");
+        showToast("批量识别完 " + files.length + " 张（" + okCount + " 份已拆出答案），请逐位对照原图核对");
         render();
       };
     }
@@ -1480,22 +1661,56 @@
         });
         ensureRosterNames(addedNames);
         ui.activeEntryId = quiz.entries[0].id;
-        ui.gradeInputMode = "card";
+        ui.allVerifiedDone = false;
+        ui.gradeStep = 4;
         saveState();
-        showToast("已解析 " + res.students.length + " 人（草稿态，请核对后出正式分）");
+        showToast("已解析 " + res.students.length + " 人（草稿态，请逐位核对）");
         render();
       };
     }
 
-    // Step 3 事件
+    // Step 5（出批改卷）事件
     var goDrafts = container.querySelector("#goCheckDraftsBtn");
     if (goDrafts) {
       goDrafts.onclick = function () {
         var firstDraft = quiz.entries.find(function (e) { return !e.verified && entryHasContent(e); });
         if (firstDraft) ui.activeEntryId = firstDraft.id;
-        ui.gradeInputMode = "card";
-        ui.gradeStep = 2;
+        ui.allVerifiedDone = false;
+        ui.gradeStep = 4;
         render();
+      };
+    }
+    var confirmAllBtn = container.querySelector("#confirmAllDraftsBtn");
+    if (confirmAllBtn) {
+      confirmAllBtn.onclick = function () {
+        var count = 0;
+        quiz.entries.forEach(function (e) {
+          if (!e.verified && entryHasContent(e)) {
+            e.verified = true;
+            count++;
+          }
+        });
+        saveState();
+        showToast("✓ 已一键确认全部 " + count + " 份为正式成绩");
+        render();
+      };
+    }
+    var batchExportBtn = container.querySelector("#batchExportMarkedBtn");
+    if (batchExportBtn) {
+      batchExportBtn.onclick = async function () {
+        var vEval = computeQuizEvaluation(quiz, false);
+        if (!vEval.ok || !vEval.students.length) { showToast("暂无试卷可导出"); return; }
+        showToast("正在逐张生成并导出 " + vEval.students.length + " 份带批改痕迹的试卷…");
+        for (var i = 0; i < vEval.students.length; i++) {
+          var st = vEval.students[i];
+          var url = await drawMarkedPaperCanvasAsync(state.currentSubject, quiz, st);
+          var a = document.createElement("a");
+          a.href = url;
+          a.download = state.currentSubject + "-" + st.name + "-已批改试卷.png";
+          a.click();
+          await new Promise(function (r) { setTimeout(r, 260); });
+        }
+        showToast("已完成全部 " + vEval.students.length + " 张带批改痕迹试卷的导出");
       };
     }
     container.querySelectorAll("[data-res-tab]").forEach(function (btn) {
@@ -1524,8 +1739,8 @@
     container.querySelectorAll("[data-jump-verify]").forEach(function (btn) {
       btn.onclick = function () {
         ui.activeEntryId = btn.getAttribute("data-jump-verify");
-        ui.gradeInputMode = "card";
-        ui.gradeStep = 2;
+        ui.allVerifiedDone = false;
+        ui.gradeStep = 4;
         render();
       };
     });
@@ -1638,6 +1853,7 @@
       ui.activeEntryId = quiz.entries[idx + 1].id;
       ui.activeQIdx = 0;
       ui.photoZoomed = false;
+      ui.allVerifiedDone = false;
       render();
       return;
     }
@@ -1645,16 +1861,24 @@
     var gradedNames = {};
     quiz.entries.forEach(function (e) { gradedNames[e.name] = true; });
     var nextRoster = state.roster.find(function (r) { return !gradedNames[r.name]; });
-    var newEntry = {
-      id: uid("ent"),
-      name: nextRoster ? nextRoster.name : ("学生" + (quiz.entries.length + 1)),
-      answers: questions.map(function () { return ""; }),
-      verified: false
-    };
-    quiz.entries.push(newEntry);
-    ui.activeEntryId = newEntry.id;
-    ui.activeQIdx = 0;
-    ui.photoZoomed = false;
+    if (nextRoster) {
+      var newEntry = {
+        id: uid("ent"),
+        name: nextRoster.name,
+        answers: questions.map(function () { return ""; }),
+        verified: false
+      };
+      quiz.entries.push(newEntry);
+      ui.activeEntryId = newEntry.id;
+      ui.activeQIdx = 0;
+      ui.photoZoomed = false;
+      ui.allVerifiedDone = false;
+      saveState();
+      render();
+      return;
+    }
+    // 全部已核对完：不再凭空生成空白占位学生，直接提示去输出带批改痕迹的试卷
+    ui.allVerifiedDone = true;
     saveState();
     render();
   }
@@ -1782,109 +2006,226 @@
     };
   }
 
-  // ==================== 本地 Canvas PNG 生成（彻底告别 .html 下载） ====================
+  // ==================== 本地 Canvas 生成「带红笔批改痕迹的试卷 PNG」 ====================
   function openStudentPngModal(quiz, st) {
-    var dataUrl = drawStudentCardCanvas(state.currentSubject, quiz, st);
-    var html =
-      '<div class="modal-header">' +
-        '<h3 class="modal-title">' + esc(st.name) + ' · 个人错题图</h3>' +
-        '<button class="btn btn-ghost" id="closeModalBtn" type="button">关闭</button>' +
-      '</div>' +
-      '<p class="card-sub" style="margin-bottom:10px;">在手机上<strong>长按下方图片</strong>即可存相册或发微信，也可以点按钮直接下载 PNG。</p>' +
-      '<img class="poster-preview-img" src="' + dataUrl + '" alt="个人错题图" />' +
-      '<button id="dlStudentPngBtn" class="btn btn-primary btn-block" type="button">下载高清图片 (PNG)</button>';
+    drawMarkedPaperCanvasAsync(state.currentSubject, quiz, st).then(function (dataUrl) {
+      var hasPhoto = !!photoObjectUrls[st.entryId];
+      var html =
+        '<div class="modal-header">' +
+          '<h3 class="modal-title">' + esc(st.name) + ' · 带批改痕迹试卷</h3>' +
+          '<button class="btn btn-ghost" id="closeModalBtn" type="button">关闭</button>' +
+        '</div>' +
+        '<p class="card-sub" style="margin-bottom:10px;">' + (hasPhoto ? '已将红笔 ✓/×、得分印章与学生原卷照片合成。' : '已生成红笔批改反馈卷。') + '手机上<strong>长按图片</strong>即可存相册或发微信。</p>' +
+        '<img class="poster-preview-img" src="' + dataUrl + '" alt="带批改痕迹的试卷" />' +
+        '<button id="dlStudentPngBtn" class="btn btn-primary btn-block" type="button">下载高清批改卷 (PNG)</button>';
 
-    openModal(html, function (sheet) {
-      sheet.querySelector("#closeModalBtn").onclick = closeModal;
-      sheet.querySelector("#dlStudentPngBtn").onclick = function () {
-        var a = document.createElement("a");
-        a.href = dataUrl;
-        a.download = state.currentSubject + "-" + st.name + "-错题单.png";
-        a.click();
-        showToast("图片已开始保存");
-      };
+      openModal(html, function (sheet) {
+        sheet.querySelector("#closeModalBtn").onclick = closeModal;
+        sheet.querySelector("#dlStudentPngBtn").onclick = function () {
+          var a = document.createElement("a");
+          a.href = dataUrl;
+          a.download = state.currentSubject + "-" + st.name + "-已批改试卷.png";
+          a.click();
+          showToast("批改卷 PNG 已开始保存");
+        };
+      });
     });
   }
 
-  function drawStudentCardCanvas(subject, quiz, st) {
-    var w = 750;
-    var items = st.wrongs || [];
-    var rowH = 68;
-    var h = 320 + Math.max(1, items.length) * rowH + 80;
-    var canvas = document.createElement("canvas");
-    canvas.width = w;
-    canvas.height = h;
-    var ctx = canvas.getContext("2d");
+  function loadImageFromUrl(url) {
+    return new Promise(function (resolve) {
+      if (!url) { resolve(null); return; }
+      var img = new Image();
+      img.onload = function () { resolve(img); };
+      img.onerror = function () { resolve(null); };
+      img.src = url;
+    });
+  }
 
-    // 暖纸底
-    ctx.fillStyle = "#FAF7F2";
-    ctx.fillRect(0, 0, w, h);
+  function drawMarkedPaperCanvasAsync(subject, quiz, st) {
+    var photoUrl = photoObjectUrls[st.entryId] || "";
+    return loadImageFromUrl(photoUrl).then(function (origImg) {
+      var parsedKey = logic.parseAnswerKey(quiz.keyText || "");
+      var questions = parsedKey.questions || [];
+      var wrongMap = {};
+      (st.wrongs || []).forEach(function (w) { wrongMap[w.n] = w; });
 
-    // 顶栏
-    ctx.fillStyle = "#0F6B5B";
-    ctx.fillRect(0, 0, w, 150);
-    ctx.fillStyle = "#FFFFFF";
-    ctx.font = "bold 34px -apple-system, BlinkMacSystemFont, PingFang SC, sans-serif";
-    ctx.fillText(subject + " · 客观题反馈单", 44, 68);
-    ctx.font = "22px -apple-system, BlinkMacSystemFont, PingFang SC, sans-serif";
-    ctx.fillStyle = "rgba(255,255,255,0.86)";
-    ctx.fillText(quiz.title || todayStr(), 44, 112);
+      var w = 800;
+      var pad = 36;
+      var cols = 4;
+      var qRows = Math.max(1, Math.ceil(questions.length / cols));
+      var headerH = 148;
+      var gridBlockH = 44 + qRows * 62 + 16;
+      var wrongListH = (st.wrongs && st.wrongs.length) ? (44 + st.wrongs.length * 46 + 16) : 64;
+      var photoDrawH = 0;
+      var photoDrawW = w - pad * 2;
+      if (origImg && origImg.naturalWidth && origImg.naturalHeight) {
+        photoDrawH = Math.min(1100, Math.round(photoDrawW * (origImg.naturalHeight / origImg.naturalWidth)));
+      }
+      var h = headerH + gridBlockH + wrongListH + (photoDrawH ? (photoDrawH + 56) : 0) + 64;
 
-    // 学生得分白卡
-    ctx.fillStyle = "#FFFFFF";
-    roundRect(ctx, 36, 176, w - 72, 108, 18);
-    ctx.fill();
-    ctx.strokeStyle = "#E6DFD3";
-    ctx.lineWidth = 2;
-    ctx.stroke();
+      var canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      var ctx = canvas.getContext("2d");
 
-    ctx.fillStyle = "#1F2925";
-    ctx.font = "bold 32px -apple-system, PingFang SC, sans-serif";
-    ctx.fillText(st.name, 64, 240);
+      // 暖白纸底
+      ctx.fillStyle = "#FCFBF8";
+      ctx.fillRect(0, 0, w, h);
 
-    ctx.fillStyle = "#0F6B5B";
-    ctx.font = "bold 40px -apple-system, PingFang SC, sans-serif";
-    var scoreStr = logic.formatNumber(st.earned) + " / " + logic.formatNumber(st.total) + " 分";
-    var m = ctx.measureText(scoreStr);
-    ctx.fillText(scoreStr, w - 64 - m.width, 244);
+      // 顶部白底+红笔批改分数区
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fillRect(0, 0, w, headerH);
+      ctx.strokeStyle = "#E6DFD3";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(0, headerH);
+      ctx.lineTo(w, headerH);
+      ctx.stroke();
 
-    // 错题明细
-    var y = 324;
-    ctx.fillStyle = "#5B6762";
-    ctx.font = "bold 24px -apple-system, PingFang SC, sans-serif";
-    ctx.fillText(items.length ? "需要巩固的错题（共 " + items.length + " 题）：" : "本次客观题表现：", 44, y);
-    y += 28;
+      var code = findRosterCode(st.name);
+      ctx.fillStyle = "#1F2925";
+      ctx.font = "bold 34px -apple-system, PingFang SC, sans-serif";
+      ctx.fillText((code ? code + " " : "") + st.name + " · 已批改试卷", pad, 62);
 
-    if (!items.length) {
-      ctx.fillStyle = "#E7F7EE";
-      roundRect(ctx, 36, y, w - 72, 64, 14);
-      ctx.fill();
-      ctx.fillStyle = "#18794E";
-      ctx.font = "bold 26px -apple-system, PingFang SC, sans-serif";
-      ctx.fillText("★ 全部答对，继续保持！", 64, y + 41);
-      y += 80;
-    } else {
-      items.forEach(function (item) {
-        ctx.fillStyle = "#FFFFFF";
-        roundRect(ctx, 36, y, w - 72, 56, 12);
+      ctx.fillStyle = "#5B6762";
+      ctx.font = "22px -apple-system, PingFang SC, sans-serif";
+      ctx.fillText(subject + " ｜ " + (quiz.title || todayStr()), pad, 106);
+
+      // 仿真红笔分数 + 双红横线
+      var scoreText = logic.formatNumber(st.earned) + " / " + logic.formatNumber(st.total);
+      ctx.fillStyle = "#D12C2C";
+      ctx.font = "bold italic 52px Georgia, -apple-system, PingFang SC, serif";
+      var sm = ctx.measureText(scoreText);
+      var sx = w - pad - sm.width;
+      ctx.fillText(scoreText, sx, 84);
+      ctx.strokeStyle = "#D12C2C";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(sx - 8, 96);
+      ctx.lineTo(w - pad + 4, 96);
+      ctx.moveTo(sx - 4, 106);
+      ctx.lineTo(w - pad, 106);
+      ctx.stroke();
+
+      // 逐题红笔 ✓ / × 批改痕迹网格
+      var y = headerH + 26;
+      ctx.fillStyle = "#5B6762";
+      ctx.font = "bold 22px -apple-system, PingFang SC, sans-serif";
+      ctx.fillText("逐题批改痕迹（红笔 ✓ 为对，× 为错）：", pad, y + 18);
+      y += 38;
+
+      var cellW = Math.floor((w - pad * 2 - (cols - 1) * 12) / cols);
+      questions.forEach(function (q, idx) {
+        var col = idx % cols;
+        var row = Math.floor(idx / cols);
+        var cx = pad + col * (cellW + 12);
+        var cy = y + row * 62;
+        var wrong = wrongMap[q.n];
+
+        ctx.fillStyle = wrong ? "#FFF1F1" : "#F1FAF5";
+        roundRect(ctx, cx, cy, cellW, 50, 10);
         ctx.fill();
-        ctx.strokeStyle = "#EFEAE0";
+        ctx.strokeStyle = wrong ? "#F4B8B8" : "#B9E3CC";
+        ctx.lineWidth = 1.5;
         ctx.stroke();
 
-        var kp = quiz.knowledgePoints && quiz.knowledgePoints[item.n] ? "  [" + quiz.knowledgePoints[item.n] + "]" : "";
         ctx.fillStyle = "#1F2925";
-        ctx.font = "23px -apple-system, PingFang SC, sans-serif";
-        ctx.fillText(formatWrongDetail(item) + kp, 56, y + 36);
-        y += rowH;
+        ctx.font = "bold 21px -apple-system, PingFang SC, sans-serif";
+        ctx.fillText(q.n + ".", cx + 14, cy + 32);
+
+        if (wrong) {
+          ctx.fillStyle = "#D12C2C";
+          ctx.font = "bold 28px -apple-system, PingFang SC, sans-serif";
+          ctx.fillText("×", cx + 48, cy + 34);
+          ctx.font = "18px -apple-system, PingFang SC, sans-serif";
+          var shortGot = wrong.got === "未作答" ? "空" : wrong.got;
+          ctx.fillText(shortGot + "→" + wrong.correct, cx + 78, cy + 32);
+        } else {
+          ctx.fillStyle = "#D12C2C";
+          ctx.font = "bold 28px -apple-system, PingFang SC, sans-serif";
+          ctx.fillText("✓", cx + 48, cy + 34);
+          ctx.fillStyle = "#18794E";
+          ctx.font = "bold 20px -apple-system, PingFang SC, sans-serif";
+          ctx.fillText(q.value, cx + 84, cy + 32);
+        }
       });
-    }
 
-    // 底部隐私注记
-    ctx.fillStyle = "#84908B";
-    ctx.font = "18px -apple-system, PingFang SC, sans-serif";
-    ctx.fillText("由老师在手机本地生成，不上传学生信息 · 仅作学习巩固参考", 44, h - 28);
+      y += qRows * 62 + 16;
 
-    return canvas.toDataURL("image/png");
+      // 错题红笔订正提示区
+      if (st.wrongs && st.wrongs.length) {
+        ctx.fillStyle = "#D12C2C";
+        ctx.font = "bold 22px -apple-system, PingFang SC, sans-serif";
+        ctx.fillText("红笔订正栏（共错 " + st.wrongs.length + " 题）：", pad, y + 18);
+        y += 34;
+        st.wrongs.forEach(function (item) {
+          var kp = quiz.knowledgePoints && quiz.knowledgePoints[item.n] ? "  [" + quiz.knowledgePoints[item.n] + "]" : "";
+          ctx.fillStyle = "#FFF7F7";
+          roundRect(ctx, pad, y, w - pad * 2, 38, 8);
+          ctx.fill();
+          ctx.fillStyle = "#B42318";
+          ctx.font = "20px -apple-system, PingFang SC, sans-serif";
+          ctx.fillText("× " + formatWrongDetail(item) + kp, pad + 14, y + 26);
+          y += 46;
+        });
+      } else {
+        ctx.fillStyle = "#E7F7EE";
+        roundRect(ctx, pad, y, w - pad * 2, 50, 12);
+        ctx.fill();
+        ctx.fillStyle = "#18794E";
+        ctx.font = "bold 24px -apple-system, PingFang SC, sans-serif";
+        ctx.fillText("★ 本次客观题全对，非常棒！", pad + 18, y + 33);
+        y += 64;
+      }
+
+      // 如已上传原卷照片：直接拼在下方并在右上角盖红笔分数印章
+      if (origImg && photoDrawH > 0) {
+        y += 14;
+        ctx.fillStyle = "#5B6762";
+        ctx.font = "bold 20px -apple-system, PingFang SC, sans-serif";
+        ctx.fillText("学生原卷（附红笔分数章）：", pad, y + 14);
+        y += 26;
+
+        ctx.save();
+        roundRect(ctx, pad, y, photoDrawW, photoDrawH, 12);
+        ctx.clip();
+        ctx.drawImage(origImg, pad, y, photoDrawW, photoDrawH);
+        ctx.restore();
+
+        ctx.strokeStyle = "#D5CBB9";
+        ctx.lineWidth = 2;
+        roundRect(ctx, pad, y, photoDrawW, photoDrawH, 12);
+        ctx.stroke();
+
+        // 在原卷右上角叠加仿真红笔分数圆章
+        var stampCx = pad + photoDrawW - 86;
+        var stampCy = y + 66;
+        ctx.save();
+        ctx.translate(stampCx, stampCy);
+        ctx.rotate(-0.12);
+        ctx.fillStyle = "rgba(255, 255, 255, 0.88)";
+        ctx.beginPath();
+        ctx.arc(0, 0, 52, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "#D12C2C";
+        ctx.lineWidth = 4;
+        ctx.stroke();
+        ctx.fillStyle = "#D12C2C";
+        ctx.font = "bold 28px Georgia, PingFang SC, serif";
+        ctx.textAlign = "center";
+        ctx.fillText(logic.formatNumber(st.earned) + "分", 0, 6);
+        ctx.font = "bold 14px PingFang SC, sans-serif";
+        ctx.fillText("已核对批改", 0, 26);
+        ctx.restore();
+      }
+
+      ctx.fillStyle = "#84908B";
+      ctx.font = "17px -apple-system, PingFang SC, sans-serif";
+      ctx.fillText("由老师在手机本地生成，不上传学生信息 · 核对原卷后输出", pad, h - 22);
+
+      return canvas.toDataURL("image/png");
+    });
   }
 
   function roundRect(ctx, x, y, w, h, r) {
@@ -2445,6 +2786,7 @@
           state.currentSubject = b.getAttribute("data-pick-subj");
           ensureSubject(state.currentSubject);
           ui.activeEntryId = null;
+          if (ui.keyPhotoUrl) { URL.revokeObjectURL(ui.keyPhotoUrl); ui.keyPhotoUrl = ""; }
           saveState();
           closeModal();
           render();
@@ -2511,8 +2853,9 @@
     quiz.entries = demoEntries;
     ensureRosterNames(demoEntries.map(function (e) { return e.name; }));
     ui.activeEntryId = demoEntries[5].id; // 定位到未核对的周八，方便直接体验校对
-    ui.gradeStep = 3;
-    ui.resultSubTab = "overview";
+    ui.gradeStep = 5;
+    ui.resultSubTab = "papers";
+    ui.allVerifiedDone = false;
     saveState();
     showToast("已载入演示测验（5人已核对 + 1人草稿待核对）");
     render();

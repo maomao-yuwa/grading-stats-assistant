@@ -154,24 +154,33 @@ button {
   padding: 8px 16px 28px;
 }
 
-/* 极简步骤条（文字+下划线，不再是三个厚重方框） */
+/* 极简 5 步导航条（横向不挤，手机自动紧凑换行） */
 .stepper {
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 4px;
   margin-bottom: 14px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+}
+
+.stepper::-webkit-scrollbar {
+  display: none;
 }
 
 .step-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 6px 12px;
+  gap: 4px;
+  padding: 6px 9px;
   border-radius: 999px;
-  font-size: 13.5px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: all 0.15s ease;
 }
 
@@ -708,6 +717,19 @@ button {
 
 .student-row-body {
   padding: 8px 0 14px 30px;
+}
+
+.delta-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.delta-card:last-child {
+  border-bottom: none;
 }
 
 .delta-up { color: var(--success); font-weight: 700; }
